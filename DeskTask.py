@@ -324,6 +324,10 @@ def log_today(task):
     elif not full and task.get("counted") == today:
         bump_history(now_iso(), -1)
         task["counted"] = ""
+    goal = task.get("goal")
+    if full and goal and week_perfect(task) >= goal and task.get("goal_hit") != week_start().isoformat():
+        task["goal_hit"] = week_start().isoformat()                 # once per week
+        notify("Weekly goal reached", f"{display_text(task['text'])}: {goal} perfect days this week")
 
 
 def roll_day(task):
@@ -354,6 +358,98 @@ def toggle_sub(task, i):
         chk.append(subs[i])
     log_today(task)
     after_tick(task)
+
+
+def card_width(task):
+    """A card's own width if you dragged its edge, otherwise the default from Customize."""
+    return int(task.get("w") or state["settings"]["width"])
+
+
+def week_perfect(task, today=None):
+    """Perfect days so far in the current week (Saturday to Friday)."""
+    today = today or date.today()
+    start = week_start(today)
+    days = [start + timedelta(days=i) for i in range(7)]
+    return sum(1 for d in days if d <= today and day_fraction(task, d.isoformat()) >= 1)
+
+
+def cycle_goal(task):
+    """Right-click menu: weekly goal off -> 1 -> 2 ... 7 -> off (perfect days per week)."""
+    if not is_repeat(task):
+        set_repeat(task)
+    nxt = (task.get("goal") or 0) + 1
+    if nxt > 7:
+        task.pop("goal", None)
+    else:
+        task["goal"] = nxt
+    c = cards.get(task["id"])
+    if c:
+        c.draw()
+    save()
+    refresh_all()
+
+
+def parse_times(text):
+    """'5:10, 13.30 pm' -> ['05:10', '13:30'] (24-hour, sorted, no repeats)."""
+    out = set()
+    for h, m, ap in re.findall(r"(\d{1,2})[:.](\d{2})\s*([ap]m)?", str(text).lower()):
+        h, m = int(h), int(m)
+        if ap == "pm" and h < 12:
+            h += 12
+        if ap == "am" and h == 12:
+            h = 0
+        if 0 <= h < 24 and 0 <= m < 60:
+            out.add(f"{h:02d}:{m:02d}")
+    return sorted(out)
+
+
+def set_reminders(task, text):
+    times = parse_times(text)
+    if times:
+        task["remind"] = times
+    else:
+        task.pop("remind", None)
+    task.pop("fired", None)
+    save()
+    refresh_all()
+
+
+def check_reminders(now=None):
+    """Fires a notification for every reminder whose time has come (within the last 5 minutes).
+    Returns the titles it notified about."""
+    now, fired_now, changed = now or datetime.now(), [], False
+    today = now.date().isoformat()
+    for t in tasks_with("active"):
+        times = t.get("remind")
+        if not times:
+            continue
+        if t.get("fired", {}).get("day") != today:
+            t["fired"], changed = {"day": today, "t": []}, True
+        for hm in times:
+            h, m = int(hm[:2]), int(hm[3:])
+            due = now.replace(hour=h, minute=m, second=0, microsecond=0)
+            if hm in t["fired"]["t"] or not (due <= now <= due + timedelta(minutes=5)):
+                continue
+            t["fired"]["t"].append(hm)
+            changed = True
+            subs, n = sub_state(t)
+            if is_repeat(t) and subs and n == len(subs):          # everything is already ticked today
+                continue
+            left = [x for x in subs if x not in t.get("checked", []) and x != DONE_TODAY]
+            msg = (", ".join(left[:5]) + " left") if left and is_checklist(t) else "It's time."
+            notify(display_text(t["text"]), msg)
+            fired_now.append(display_text(t["text"]))
+    if changed:
+        save()
+    return fired_now
+
+
+def reminder_tick():
+    try:
+        check_reminders()
+    except Exception:
+        log_exc()
+    root.after(20000, reminder_tick)
 
 
 def complete_today(task):
@@ -1139,6 +1235,21 @@ def icon_repeat(g, cx, cy, s, color, w=1.9):
             g.line([tip, (tip[0] + rx * .24 * s, tip[1] + ry * .24 * s)], w, color)
 
 
+def icon_bell(g, cx, cy, s, color, w=1.8):
+    top, bot = cy - .38 * s, cy + .2 * s
+    g.line([(cx - .34 * s, bot), (cx - .26 * s, bot - .1 * s), (cx - .22 * s, cy - .1 * s),
+            (cx - .12 * s, top + .06 * s), (cx, top), (cx + .12 * s, top + .06 * s),
+            (cx + .22 * s, cy - .1 * s), (cx + .26 * s, bot - .1 * s), (cx + .34 * s, bot),
+            (cx - .34 * s, bot)], w, color)
+    g.line([(cx - .1 * s, bot + .14 * s), (cx + .1 * s, bot + .14 * s)], w, color)
+
+
+def icon_target(g, cx, cy, s, color, w=1.8):
+    g.circle(cx, cy, .44 * s, outline=color, bw=w)
+    g.circle(cx, cy, .22 * s, outline=color, bw=w)
+    g.circle(cx, cy, .06 * s, fill=color)
+
+
 def icon_grid(g, cx, cy, s, color, w=1.8):
     for i in (-1, 0, 1):
         for j in (-1, 0, 1):
@@ -1199,6 +1310,8 @@ def set_setting(key, value, final=True):
             _layer["lifted"].clear()
             apply_layers()
         if key == "width":                                 # wider cards must stay on screen and apart
+            for t in state["tasks"]:
+                t.pop("w", None)
             for t in tasks_with("active"):
                 refit_card(t)
         if key == "ymap":
@@ -1668,6 +1781,22 @@ class Card(Layered):
         cw, ch = self.w - 2 * self.pad, self.h - 2 * self.pad
         return (min(max(x, vx), vx + vw - cw), min(max(y, vy), vy + vh - ch))
 
+    def edge_handle(self, d, pad, cw, ch, th):
+        """A faint grip on the right edge: drag it to make this card wider or narrower."""
+        mid, col = pad + ch // 2, mix(th["sub"], th["card"], .32)
+        d.rounded_rectangle((pad + cw - px(6), mid - px(11), pad + cw - px(4), mid + px(11)), radius=px(1), fill=col)
+
+    def resize_tick(self):
+        if not (user32.GetAsyncKeyState(0x01) & 0x8000):
+            refit_card(self.task)
+            save()
+            return
+        new = min(700, max(200, round(self.rw + (cursor()[0] - self.rx) / S)))
+        if new != card_width(self.task):
+            self.task["w"] = new
+            self.draw()
+        root.after(16, self.resize_tick)
+
     def box_at(self, cx, cy):
         """Index of the small box (or its label) under screen point (cx, cy), else None."""
         for x0, y0, x1, y1, i in self.hits:
@@ -1687,11 +1816,14 @@ class Card(Layered):
         hlh = int((ha + hd) * 1.1)
         sf = load_font(round(max(10, s["size"] * 0.78) * S), "regular")
         sa, sd = sf.getmetrics()
-        cw, hp, vp, radius, box = px(s["width"]), px(18), px(16), px(18), px(18)
+        cw, hp, vp, radius, box = px(card_width(task)), px(18), px(16), px(18), px(18)
         subs, n_done = sub_state(task)
         chk = set(task.get("checked", []))
         repeat, full = is_repeat(task), n_done == len(subs)
-        pill = int(sf.getlength("Daily")) + px(18) if repeat else 0
+        label = "Daily"
+        if repeat and task.get("goal"):
+            label = f"Daily \u00b7 {week_perfect(task)}/{task['goal']}"
+        pill = int(sf.getlength(label)) + px(18) if repeat else 0
         head = (wrap(display_text(task["text"]), hf, cw - 2 * hp - (pill + px(10) if repeat else 0)) or [""])[:3]
         tx = hp + box + px(12)
         rows = []                                                   # (lines, height)
@@ -1747,10 +1879,11 @@ class Card(Layered):
                                  radius=px(11) * SS, fill=mix(acc, th["card"], .16))
         body = big.resize((W, H), Image.LANCZOS)
         d = ImageDraw.Draw(body)
+        self.edge_handle(d, pad, cw, ch, th)
         for i, line in enumerate(head):
             d.text((pad + hp, head_y + i * hlh), line, font=hf, fill=th["text"])
         if repeat:
-            d.text((px0 + pill / 2, py0 + px(11)), "Daily", font=sf, fill=acc, anchor="mm")
+            d.text((px0 + pill / 2, py0 + px(11)), label, font=sf, fill=acc, anchor="mm")
         d.line((pad + hp, pad + rule_y - pad, pad + cw - hp, pad + rule_y - pad), fill=th["border"], width=1)
         for (lines, h), (ry, _h), name in zip(rows, pos, subs):
             ticked = name in chk
@@ -1791,7 +1924,7 @@ class Card(Layered):
         f = load_font(round(s["size"] * S), s["weight"])
         asc, desc = f.getmetrics()
         lh = int((asc + desc) * 1.12)
-        cw, hp, vp, dot, radius = px(s["width"]), px(18), px(16), px(8), px(18)
+        cw, hp, vp, dot, radius = px(card_width(self.task)), px(18), px(16), px(8), px(18)
         kind = self.task.get("kind", "task")
         is_list = kind in ("bullets", "numbers")
         tx = hp if is_list else hp + dot + px(12)
@@ -1836,6 +1969,7 @@ class Card(Layered):
                 bd.ellipse(((cx - rad) * SS, (cy - rad) * SS, (cx + rad) * SS, (cy + rad) * SS), fill=acc)
         body = big.resize((W, H), Image.LANCZOS)
         d = ImageDraw.Draw(body)
+        self.edge_handle(d, pad, cw, ch, th)
         if marks:                                            # thin rule between headline and items
             ry = ys[marks[0][0]] - px(5)
             d.line((pad + tx, ry, pad + cw - hp, ry), fill=th["border"], width=1)
@@ -1857,6 +1991,18 @@ class Card(Layered):
         self.sx, self.sy = cursor()
         self.ox, self.oy = self.x, self.y
         self.dragging = False
+        if self.task.get("status") == "active" and self.sx >= self.x + self.w - self.pad - px(11):
+            now = time.time()                                  # the right edge: drag to resize
+            if now - getattr(self, "last_edge", 0.0) < 0.45:   # double-click it: back to the default width
+                self.last_edge = 0.0
+                if self.task.pop("w", None):
+                    refit_card(self.task)
+                    save()
+                return
+            self.last_edge = now
+            self.rx, self.rw = self.sx, card_width(self.task)
+            self.resize_tick()
+            return
         self.tick()
 
     def tick(self):
@@ -2537,7 +2683,7 @@ def report_data():
         if t.get("log") and t["status"] != "deleted":
             habits.append({"id": t["id"], "name": display_text(t["text"]), "active": t["status"] == "active",
                            "items": subs_of(t) or (t["log"][max(t["log"])][1] if t["log"] else []),
-                           "since": t.get("since") or min(t["log"]), "log": t["log"]})
+                           "since": t.get("since") or min(t["log"]), "log": t["log"], "goal": t.get("goal") or 0})
     tasks = {k: len(tasks_with(k)) for k in ("active", "done", "deleted")}
     th = theme()
     return {"theme": state["settings"]["theme"], "dark": not th["lit"], "accent": accent(),
@@ -2797,6 +2943,23 @@ function banner(rate, perfect) {
   return `<div class="card" style="text-align:center;font-size:20px;font-weight:600" dir="auto" lang="${pick[0]}">${esc(pick[1])}</div>`;
 }
 
+function goalCard(h) {
+  if (!h.goal) return '';
+  const cs = addDays(TODAY, -wdi(TODAY)), first = firstDay(h), weeks = [];
+  for (let i = 7; i >= 0; i--) {
+    const a = addDays(cs, -7 * i), ds = list(a, addDays(a, 6)).filter(d => d <= TODAY);
+    weeks.push({ a, n: ds.filter(d => frac(h, d) >= 1).length, cur: i === 0, ok: addDays(a, 6) >= first });
+  }
+  const full = weeks.filter(w => !w.cur && w.ok), hit = full.filter(w => w.n >= h.goal).length;
+  const now = weeks[weeks.length - 1];
+  let run = 0; for (let i = full.length - 1; i >= 0 && full[i].n >= h.goal; i--) run++;
+  const bars = weeks.map(w => `<div title="Week of ${nice(w.a)}: ${w.n} perfect days"><b>${w.n}</b><i style="height:${Math.max(4, Math.min(100, w.n / 7 * 100))}%;background:${w.n >= h.goal ? 'var(--green)' : w.cur ? 'var(--acc)' : 'var(--orange)'};opacity:${w.cur ? .6 : 1}"></i><span>${w.a.slice(5).replace('-', '/')}</span></div>`).join('');
+  return `<div class="card"><h2>Weekly goal: ${h.goal} perfect days a week</h2>
+  <div class="bar" style="grid-template-columns:96px 1fr 150px"><div class="n">This week</div><div class="t"><i style="width:${Math.min(100, now.n / h.goal * 100)}%;background:${now.n >= h.goal ? 'var(--green)' : 'var(--acc)'}"></i></div><div class="v">${now.n} of ${h.goal}${now.n >= h.goal ? ' - goal met' : ''}</div></div>
+  <div class="col" style="margin-top:14px">${bars}</div>
+  <p style="color:var(--sub);font-size:13.5px;margin:12px 0 0">${full.length ? `Goal met in <b style="color:var(--text)">${hit} of the last ${full.length}</b> full weeks (${pct(hit / full.length)}%)${run > 1 ? `, and in the last <b style="color:var(--text)">${run} weeks in a row</b>` : ''}. Green bars hit the goal.` : 'Come back after your first full week for the trend.'}</p></div>`;
+}
+
 function habitView(h) {
   const c = compute(h), st = streaks(h), e = entry(h, TODAY);
   const today = e ? `${e.done.length}/${e.all.length}` : '0/' + h.items.length;
@@ -2826,6 +2989,7 @@ function habitView(h) {
     return `<div class="day"><span>${nice(d)}${d === TODAY ? ' (today)' : ''}</span>${tag}<div class="chips">${chips}</div></div>`;
   }).join('');
   return `${banner(c.rate, e && e.done.length === e.all.length)}<div class="tiles">${tiles}</div>
+  ${goalCard(h)}
   <div class="card"><h2>What the data says</h2><ul class="ins">${ins}</ul></div>
   <div class="card"><h2>${esc(h.name)} &middot; ${TODAY.slice(0, 4)}</h2>${heat(h)}</div>
   <div class="cols">
@@ -3081,6 +3245,8 @@ class CardMenu(Layered):
         ("checklist", "Sub-tasks", "Small boxes under the headline, like each prayer. Tap a box to tick it off."),
         ("repeat", "Repeat daily", "The boxes reset every midnight. Every day you tick is saved in your year map."),
         ("widget", "Year map", "Pins a desktop widget with one square for every day of the year. Turns on Repeat daily."),
+        ("remind", "Reminder", "Pops up a notification at the times you type, like 05:10, 13:30."),
+        ("goal", "Weekly goal", "Pick how many perfect days a week you aim for. The Daily pill shows your progress."),
         ("delete", "Delete", "Removes this task. You will be asked to confirm, and you can restore it from Tasks."),
     )
     CH = len(ITEMS) * BH + (len(ITEMS) - 1) * GAP + 2 * PADC
@@ -3139,7 +3305,9 @@ class CardMenu(Layered):
 
     def is_on(self, key, kind):
         return (key == kind or (key == "repeat" and is_repeat(self.task))
-                or (key == "widget" and widget_for(self.task) is not None))
+                or (key == "widget" and widget_for(self.task) is not None)
+                or (key == "remind" and bool(self.task.get("remind")))
+                or (key == "goal" and bool(self.task.get("goal"))))
 
     def render(self):
         if self.closed:
@@ -3162,7 +3330,8 @@ class CardMenu(Layered):
                 fill, fg = hfill, hfg
             g.rrect(bx, by, self.BW, self.BH, 12, fill=fill)
             icon = {"bullets": icon_bullets, "numbers": icon_numbers, "checklist": icon_boxes,
-                    "repeat": icon_repeat, "widget": icon_grid, "delete": icon_trash}[key]
+                    "repeat": icon_repeat, "widget": icon_grid, "remind": icon_bell,
+                    "goal": icon_target, "delete": icon_trash}[key]
             icon(g, bx + 22, by + self.BH / 2, 17, fg)
             g.text_fit(bx + 42, by + self.BH / 2, label, 13, fg, bold=True, maxw=self.BW - 50)
         if self.hover is not None:
@@ -3170,7 +3339,12 @@ class CardMenu(Layered):
             on = self.is_on(key, kind)
             iy = self.info_y(self.hover)
             g.rrect(self.info_x, iy, self.IW, self.IH, 16, fill=th["card"], outline=th["sep"])
-            if key == "repeat" and on:
+            if key == "remind" and on:
+                label, desc = f"{label} (on)", "At " + ", ".join(self.task["remind"]) + ". Click to change or clear them."
+            elif key == "goal" and on:
+                label = f"{label} ({self.task['goal']}/wk)"
+                desc = "Aim for %d perfect days a week. Click to raise it; after 7 it turns off." % self.task["goal"]
+            elif key == "repeat" and on:
                 label, desc = f"{label} (on)", "Click to stop repeating. The days you already saved stay in your history."
             elif key == "widget" and on:
                 label, desc = f"{label} (on)", "Click to remove the year map from your desktop. Your history is kept."
@@ -3197,6 +3371,10 @@ class CardMenu(Layered):
             set_repeat(task)
         elif key == "widget":
             toggle_widget(task)
+        elif key == "remind":
+            add_dialog(edit_task=task, reminder=True)
+        elif key == "goal":
+            cycle_goal(task)
         else:
             set_kind(task, key)
 
@@ -3276,7 +3454,7 @@ class ListEditor:
         self.task, self.card = task, cards.get(task["id"])
         self.kind = task.get("kind", "bullets")
         self.th, self.acc, self.closed, self.born = th, accent(), False, time.time()
-        self.cw, self.hp, self.vp = px(s["width"]), px(18), px(14)
+        self.cw, self.hp, self.vp = px(card_width(task)), px(18), px(14)
         self.ew = self.cw - 2 * self.hp
         self.f_head = tkfont.Font(family=TK_FONT, size=-round(s["size"] * 1.32 * S), weight="bold")
         self.f_item = tkfont.Font(family=TK_FONT, size=-round(s["size"] * S), weight=tk_weight())
@@ -3436,7 +3614,7 @@ class ListEditor:
 
     def render_bg(self):
         th, acc = self.th, self.acc
-        lw, lh = state["settings"]["width"], self.body_h / S
+        lw, lh = self.cw / S, self.body_h / S
         g = Gfx(lw + 2 * PAD, lh + 2 * PAD, 3, origin=PAD)
         g.rrect(0, 0, lw, lh, 18, fill=th["card"], outline=th["border"])
         g.line([(18, 14 + self.head_h / S + 1), (lw - 18, 14 + self.head_h / S + 1)], 1, th["border"])
@@ -3578,7 +3756,7 @@ class AddBG(Layered):
                 return
 
 
-def add_dialog(edit_task=None):
+def add_dialog(edit_task=None, reminder=False):
     global add_ui
     if add_ui is not None:
         try:
@@ -3612,9 +3790,14 @@ def add_dialog(edit_task=None):
     entry = tk.Entry(win, relief="flat", bd=0, font=(TK_FONT, -px(17), tk_weight()), bg=th["card"], fg=th["sub"],
                      insertbackground=ACCENTS[s["accent"]], highlightthickness=0)
     entry.pack(fill="both", expand=True)
-    ph = {"on": edit_task is None}
+    ph = {"on": edit_task is None or (reminder and not edit_task.get("remind"))}
     if edit_task is None:
         entry.insert(0, "New task")
+    elif reminder and not edit_task.get("remind"):
+        entry.insert(0, "Reminder times, like 05:10, 13:30")
+    elif reminder:
+        entry.config(fg=th["text"])
+        entry.insert(0, ", ".join(edit_task["remind"]))
     else:                                         # renaming a task: show its text
         entry.config(fg=th["text"])
         entry.insert(0, str(edit_task["text"]))
@@ -3637,7 +3820,9 @@ def add_dialog(edit_task=None):
         text = "" if ph["on"] else entry.get().strip()
         close()
         if edit_task is not None:
-            if text:
+            if reminder:
+                set_reminders(edit_task, text)
+            elif text:
                 rename_task(edit_task, text)
         elif text:
             add_task(text, checklist=flags["sub"], repeat=flags["rep"])
@@ -4050,6 +4235,7 @@ def run():
     poll()
     keep_bottom()
     day_tick()                                  # midnight: repeating tasks start a fresh day
+    root.after(5000, reminder_tick)             # reminders at the times you set
     root.mainloop()
 
 

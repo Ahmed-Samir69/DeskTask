@@ -39,6 +39,9 @@
 - **Repeat daily.** The boxes reset every midnight. Drop a repeating card on the green check to finish it for today; the card stays.
 - **Year map widget.** One square for every day of the year, brighter the more you did, with your streak and yearly percentage. Drag it anywhere, resize it from its corner, double-click it to open the analysis.
 - **Analysis page.** Tray menu, *Analysis*: streaks, completion percentages (30 days, 90 days, this year, all time), best and worst weekday, a 12-week trend, each sub-task ranked by what you miss, the last 14 days, and plain-language insights. Opens in your browser, works offline.
+- **Reminders.** Right-click a card, *Reminder*: a notification at the times you choose, listing what is still left.
+- **Weekly goal.** Aim for a number of perfect days a week; the card shows your progress and the analysis page tracks the last 8 weeks.
+- **Resize any card.** Drag its right edge; double-click the edge to reset.
 - **Export and backup.** Tray menu, *Export history (CSV)* for a spreadsheet, or *Back up data* to copy everything.
 - **Six themes** (Light, Dark, Midnight, Forest, Sand, Rose), plus **Card width** and **Year map size** sliders in Customize.
 - **Cheers (optional, off by default).** A short motivating or funny line on repeating cards, in English or Egyptian Arabic.
