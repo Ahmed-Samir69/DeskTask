@@ -290,10 +290,24 @@ def is_repeat(task):
     return bool(task.get("repeat"))
 
 
+def unique_names(items):
+    """Ticks are stored by name, so a repeated name gets a number: Water, Water (2)."""
+    out, taken = [], set(items)
+    for name in items:
+        if name in out:
+            k = 2
+            while f"{name} ({k})" in taken:
+                k += 1
+            name = f"{name} ({k})"
+            taken.add(name)
+        out.append(name)
+    return out
+
+
 def subs_of(task):
     """The small boxes on a card: a checklist's items, or a single box for a plain repeating task."""
     if is_checklist(task):
-        return task_items(task)
+        return unique_names(task_items(task))
     if is_repeat(task) and task.get("kind") not in LIST_KINDS:
         return [DONE_TODAY]
     return []
@@ -343,11 +357,15 @@ def start_repeat(task):
     task["repeat"] = True
     task["since"] = task.get("since") or today_str()
     task["day"] = today_str()
-    task["checked"] = [n for n in task.get("checked", []) if n in subs_of(task)]
+    subs, ticked = subs_of(task), set(task.get("checked", []))
+    done, every = task.get("log", {}).get(today_str(), ([], []))      # already ticked earlier today: keep it
+    ticked.update(subs if every and len(done) == len(every) else done)
+    task["checked"] = [n for n in subs if n in ticked]
     log_today(task)
 
 
 def toggle_sub(task, i):
+    roll_day(task)                                         # first click after midnight: a fresh day
     subs = subs_of(task)
     if not 0 <= i < len(subs):
         return
@@ -390,10 +408,12 @@ def cycle_goal(task):
 
 
 def parse_times(text):
-    """'5:10, 13.30 pm' -> ['05:10', '13:30'] (24-hour, sorted, no repeats)."""
+    """'5:10, 13.30 pm, 9pm' -> ['05:10', '13:30', '21:00'] (24-hour, sorted, no repeats)."""
     out = set()
-    for h, m, ap in re.findall(r"(\d{1,2})[:.](\d{2})\s*([ap]m)?", str(text).lower()):
-        h, m = int(h), int(m)
+    for h, m, ap in re.findall(r"(?<![\d:.])(\d{1,2})(?:[:.](\d{2}))?(?!\d)\s*([ap]m)?", str(text).lower()):
+        if not m and not ap:                               # a bare number is not a time
+            continue
+        h, m = int(h), int(m or 0)
         if ap == "pm" and h < 12:
             h += 12
         if ap == "am" and h == 12:
@@ -405,6 +425,9 @@ def parse_times(text):
 
 def set_reminders(task, text):
     times = parse_times(text)
+    if text.strip() and not times:                         # a typo must not wipe the reminders you had
+        notify("Reminder not changed", "Type times like 05:10, 13:30 or 5pm.")
+        return
     if times:
         task["remind"] = times
     else:
@@ -454,6 +477,7 @@ def reminder_tick():
 
 def complete_today(task):
     """Dropping a repeating card on the green check: every box is ticked for today."""
+    roll_day(task)
     task["checked"] = list(subs_of(task))
     log_today(task)
     after_tick(task)
@@ -486,15 +510,15 @@ def set_repeat(task):
 def day_tick():
     """Every few seconds: at midnight every repeating task starts a fresh day."""
     try:
-        if state["meta"].get("day") != today_str():
+        new_day, changed = state["meta"].get("day") != today_str(), False
+        for t in tasks_with("active"):
+            if roll_day(t):
+                changed = True
+                c = cards.get(t["id"])
+                if c:
+                    c.draw()
+        if new_day or changed:
             state["meta"]["day"] = today_str()
-            changed = False
-            for t in tasks_with("active"):
-                if roll_day(t):
-                    changed = True
-                    c = cards.get(t["id"])
-                    if c:
-                        c.draw()
             save()
             if changed:
                 refresh_all()
@@ -852,6 +876,7 @@ def restore_task(task):
     if task.pop("del_counted", False) and task.get("deleted_at"):
         bump_counts(state["removed"], task["deleted_at"], -1)
     task["status"] = "active"
+    roll_day(task)                                             # ticks from an earlier day do not come back
     task.pop("done_at", None)
     task.pop("deleted_at", None)
     if task.get("x") is None or any(
@@ -2160,7 +2185,8 @@ class Panel(Layered):
 
 
 class CustomizePanel(Panel):
-    key, bw, bh = "customize", 360, 840
+    """Two columns, so the window also fits laptops and scaled displays."""
+    key, bw, bh = "customize", 710, 472
 
     def draw(self, g, th):
         s = state["settings"]
@@ -2196,34 +2222,34 @@ class CustomizePanel(Panel):
         seg_control(g, th, 20, 376, 320, 34, ["Regular", "Semibold", "Bold", "Extra Bold"],
                     WEIGHTS.index(s["weight"]), [lambda w=w: set_setting("weight", w) for w in WEIGHTS])
 
-        g.rrect(20, 428, 320, 132, 16, fill=th["row"])
-        for ly in (472, 516):
-            g.line([(36, ly), (324, ly)], 1, th["sep"])
-        g.text_fit(36, 450, "Capitalize Each Word", 14.5, th["text"], maxw=212)
-        switch(g, th, 260, 436, s["capitalize"], lambda: set_setting("capitalize", not s["capitalize"]))
-        g.text_fit(36, 494, "Keep cards above windows", 14.5, th["text"], maxw=212)
-        switch(g, th, 260, 480, s["above"], lambda: set_setting("above", not s["above"]))
-        g.text_fit(36, 538, "Start with Windows", 14.5, th["text"], maxw=212)
-        switch(g, th, 260, 524, startup_enabled(), toggle_startup)
+        g.rrect(370, 68, 320, 132, 16, fill=th["row"])
+        for ly in (112, 156):
+            g.line([(386, ly), (674, ly)], 1, th["sep"])
+        g.text_fit(386, 90, "Capitalize Each Word", 14.5, th["text"], maxw=212)
+        switch(g, th, 610, 76, s["capitalize"], lambda: set_setting("capitalize", not s["capitalize"]))
+        g.text_fit(386, 134, "Keep cards above windows", 14.5, th["text"], maxw=212)
+        switch(g, th, 610, 120, s["above"], lambda: set_setting("above", not s["above"]))
+        g.text_fit(386, 178, "Start with Windows", 14.5, th["text"], maxw=212)
+        switch(g, th, 610, 164, startup_enabled(), toggle_startup)
 
-        section_label(g, th, 26, 590, "Cheers")
+        section_label(g, th, 376, 226, "Cheers")
         modes = [("off", "Off"), ("en", "English"), ("ar", "Arabic"), ("both", "Both")]
         cur = s.get("cheers", "off")
-        seg_control(g, th, 20, 608, 320, 34, [m[1] for m in modes],
+        seg_control(g, th, 370, 244, 320, 34, [m[1] for m in modes],
                     [m[0] for m in modes].index(cur) if cur in dict(modes) else 0,
                     [lambda k=m[0]: set_setting("cheers", k) for m in modes])
 
-        section_label(g, th, 26, 668, "Card width")
-        g.text(340, 668, str(s["width"]), 12, th["sub"], anchor="rm")
-        slider(g, th, 24, 694, 312, s["width"], 220, 520, "width")
+        section_label(g, th, 376, 306, "Card width")
+        g.text(690, 306, str(s["width"]), 12, th["sub"], anchor="rm")
+        slider(g, th, 374, 332, 312, s["width"], 220, 520, "width")
 
-        section_label(g, th, 26, 728, "Year map size")
-        g.text(340, 728, str(s["ymap"]), 12, th["sub"], anchor="rm")
-        slider(g, th, 24, 754, 312, s["ymap"], 3, 24, "ymap")
+        section_label(g, th, 376, 362, "Year map size")
+        g.text(690, 362, str(s["ymap"]), 12, th["sub"], anchor="rm")
+        slider(g, th, 374, 388, 312, s["ymap"], 3, 24, "ymap")
 
-        g.rrect(20, 782, 320, 40, 14, fill=mix(RED, th["bg"], .14))
-        g.text_fit(180, 802, "Clear progress\u2026", 14.5, RED, bold=True, anchor="mm", maxw=290)
-        g.hit(20, 782, 320, 40, "click", lambda: ConfirmPanel(
+        g.rrect(370, 412, 320, 40, 14, fill=mix(RED, th["bg"], .14))
+        g.text_fit(530, 432, "Clear progress\u2026", 14.5, RED, bold=True, anchor="mm", maxw=290)
+        g.hit(370, 412, 320, 40, "click", lambda: ConfirmPanel(
             title="Clear all progress?",
             lines=["Resets your weekly chart and empties the Done list.", "Your current tasks are kept."],
             label="Clear", action=clear_progress))
@@ -2953,7 +2979,7 @@ function goalCard(h) {
   const full = weeks.filter(w => !w.cur && w.ok), hit = full.filter(w => w.n >= h.goal).length;
   const now = weeks[weeks.length - 1];
   let run = 0; for (let i = full.length - 1; i >= 0 && full[i].n >= h.goal; i--) run++;
-  const bars = weeks.map(w => `<div title="Week of ${nice(w.a)}: ${w.n} perfect days"><b>${w.n}</b><i style="height:${Math.max(4, Math.min(100, w.n / 7 * 100))}%;background:${w.n >= h.goal ? 'var(--green)' : w.cur ? 'var(--acc)' : 'var(--orange)'};opacity:${w.cur ? .6 : 1}"></i><span>${w.a.slice(5).replace('-', '/')}</span></div>`).join('');
+  const bars = weeks.map(w => `<div title="Week of ${nice(w.a)}: ${w.n} perfect days"><b>${w.n}</b><i style="height:calc((100% - 42px) * ${w.n / 7});background:${w.n >= h.goal ? 'var(--green)' : w.cur ? 'var(--acc)' : 'var(--orange)'};opacity:${w.cur ? .6 : 1}"></i><span>${w.a.slice(5).replace('-', '/')}</span></div>`).join('');
   return `<div class="card"><h2>Weekly goal: ${h.goal} perfect days a week</h2>
   <div class="bar" style="grid-template-columns:96px 1fr 150px"><div class="n">This week</div><div class="t"><i style="width:${Math.min(100, now.n / h.goal * 100)}%;background:${now.n >= h.goal ? 'var(--green)' : 'var(--acc)'}"></i></div><div class="v">${now.n} of ${h.goal}${now.n >= h.goal ? ' - goal met' : ''}</div></div>
   <div class="col" style="margin-top:14px">${bars}</div>
@@ -2975,7 +3001,7 @@ function habitView(h) {
   const ins = insights(h, c).map(i => `<li><i class="${i.t}"></i><div>${i.tx}</div></li>`).join('');
   const wd = c.wd.map((w, i) => ({ d: WD[i], r: w.n ? w.s / w.n : 0, n: w.n }));
   const wk = weekly(h), mo = months(h);
-  const col = (arr, lab, big) => `<div class="col">${arr.map(x => `<div><b>${x.r === null ? '' : pct(x.r) + '%'}</b><i style="height:${x.r === null ? 0 : Math.max(3, x.r * 100)}%;background:${x.r === null ? 'var(--track)' : tone(x.r)}"></i><span>${lab(x)}</span></div>`).join('')}</div>`;
+  const col = (arr, lab, big) => `<div class="col">${arr.map(x => `<div><b>${x.r === null ? '' : pct(x.r) + '%'}</b><i style="height:calc((100% - 42px) * ${x.r === null ? 0 : x.r});background:${x.r === null ? 'var(--track)' : tone(x.r)}"></i><span>${lab(x)}</span></div>`).join('')}</div>`;
   const items = [...c.items].sort((a, b) => a.done / a.total - b.done / b.total);
   const itemRows = items.length > 1 ? `<div class="card"><h2>Each sub-task, ranked by what you miss</h2>${items.map(it => {
     const r = it.total ? it.done / it.total : 0;
@@ -3245,7 +3271,7 @@ class CardMenu(Layered):
         ("checklist", "Sub-tasks", "Small boxes under the headline, like each prayer. Tap a box to tick it off."),
         ("repeat", "Repeat daily", "The boxes reset every midnight. Every day you tick is saved in your year map."),
         ("widget", "Year map", "Pins a desktop widget with one square for every day of the year. Turns on Repeat daily."),
-        ("remind", "Reminder", "Pops up a notification at the times you type, like 05:10, 13:30."),
+        ("remind", "Reminder", "Pops up a notification at the times you type, like 05:10, 13:30 or 5pm."),
         ("goal", "Weekly goal", "Pick how many perfect days a week you aim for. The Daily pill shows your progress."),
         ("delete", "Delete", "Removes this task. You will be asked to confirm, and you can restore it from Tasks."),
     )
@@ -3700,7 +3726,8 @@ class ListEditor:
         if items:
             t["items"] = items[: self.MAX_ITEMS]
             if is_checklist(t):                            # keep the ticks of boxes that still exist
-                t["checked"] = [n for n in t.get("checked", []) if n in t["items"]]
+                roll_day(t)
+                t["checked"] = [n for n in t.get("checked", []) if n in subs_of(t)]
                 log_today(t)
         else:                                              # no items typed: it is just a normal task again
             t.pop("kind", None)

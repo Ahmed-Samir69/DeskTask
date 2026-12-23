@@ -9,9 +9,11 @@
 - **Cheers (optional, off by default).** A short motivating or funny message on repeating cards and the analysis page, in English or Egyptian Arabic. Turn it on in Customize: Off, English, Arabic or Both.
 - **Export and backup.** Tray menu: *Export history (CSV)* writes every day of every repeating task to a spreadsheet file, and *Back up data* copies your whole data file. Both save to Documents.
 - **Six themes** (Light, Dark, Midnight, Forest, Sand, Rose), a **Card width** slider and a **Year map size** slider (the year map also resizes by dragging its corner).
-- **Reminders.** Right-click a card, *Reminder*, then type times like `05:10, 13:30`. A Windows notification pops up at each time, and lists the sub-tasks still left. Nothing is sent if everything is already ticked.
+- **Reminders.** Right-click a card, *Reminder*, then type times like `05:10, 13:30` or `5pm`. A Windows notification pops up at each time, and lists the sub-tasks still left. Nothing is sent if everything is already ticked.
 - **Weekly goal.** Right-click a card, *Weekly goal*, and pick how many perfect days a week you aim for. The Daily pill on the card shows your progress, you get a notification when you reach it, and the analysis page shows the last 8 weeks against your goal.
 - **Resize a single card.** Drag a card's right edge (there is a faint grip there) to make just that card wider or narrower. Double-click the edge to go back to the default width. The Card width slider still sets the default for all cards.
+### Improved
+- **Customize fits every screen.** The window now has two columns, so nothing is cut off on laptops or scaled displays.
 ### Notes
 - Every tick is saved in your data file, so the history is kept even if you stop repeating a task.
 
